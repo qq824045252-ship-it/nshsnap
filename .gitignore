@@ -12,6 +12,9 @@ target/
 generated/
 *.log
 
+# AI agent runtime state (session logs, blobs, access token)
+.sourceharness/
+
 # OS
 .DS_Store
 Thumbs.db

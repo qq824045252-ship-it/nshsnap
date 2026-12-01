@@ -1,0 +1,6 @@
+{
+  "name": "nshsnap",
+  "description": "轻量本地看图、区域截图、纯本地轻量 OCR 与标注工具，附带 Rust + NSH 原生无后台源码工程。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,17 @@
+# dependencies
+node_modules/
+
+# web build output
+dist/
+
+# nsh-generated state, rust build output
+native/ext/*/target/
+target/
+
+# tool screenshots / scratch
+generated/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db

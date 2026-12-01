@@ -1,0 +1,6 @@
+{
+  "summary": "Redesigned implementation plan for nshsnap featuring modern Google AI Studio dark aesthetic, pure client-side lightweight OCR library (tesseract.js in web / ocrs in Rust, zero server & zero API), on-demand zero-daemon architecture, local image viewer first with built-in screenshot capture, full annotation toolkit, and Rust + NSH source export.",
+  "updatedAt": "2026-12-01T06:34:16.358200670Z",
+  "requestFeedback": true,
+  "userFacing": true
+}

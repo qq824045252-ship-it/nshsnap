@@ -53,3 +53,37 @@ taskkill /PID <PID> /T /F
 - 仓库不是 Git 仓库（无 `.git`），因此无法用 diff 追踪改动。
 - `package.json` 的 `name` 仍是模板值 `react-example`，`clean` 脚本用的 `rm -rf` 在 Windows 下不可直接执行。
 - 页面 OCR 走 `tesseract.js`，首次识别会从 CDN 取模型语言包；离线环境下的可用性未验证。
+
+## 补充：2026-12-02 · 原生版 OCR 换成内嵌 PP-OCRv6
+
+`native/` 那侧的 OCR 原本是 `oar-ocr` + `auto-download`：第一次识别从 ModelScope 拉模型，落在 `~/.oar`，
+而且 `native/README.md` 里写的「ocrs 两个 `.rten` 模型 `include_bytes!` 编进二进制」早已不成立
+（`models/` 目录在磁盘上根本不存在，代码里也没有任何 `include_bytes!`）。现已改成真正内嵌：
+
+| 项 | 改动 |
+| --- | --- |
+| 模型 | `native/ext/nshsnap-native/models/` 新增 `pp-ocrv6_small_det.onnx`（9.88 MB）、`pp-ocrv6_small_rec.onnx`（21.2 MB）、`ppocrv6_dict.txt`（74.9 KB），sha256 与 `oar-ocr-core` 的注册表一致 |
+| `Cargo.toml` | `oar-ocr = { version = "0.11" }`，去掉 `auto-download`（运行期联网路径） |
+| `src/lib.rs` | `include_bytes!` / `include_str!` + `OAROCRBuilder::new(ModelSource::from(&'static [u8]), …)` + `character_dict_content`；检测阈值手抄官方预设（`pp_ocrv6_detection_config` 是 `pub(crate)`） |
+| 许可 | `models/NOTICE.md` + `models/LICENSE-APACHE-2.0.txt` |
+
+验证：`cd native/ext/nshsnap-native && cargo check --offline` 通过（2m01s，只剩一个与本次无关的
+`unused dependency nsh-base` 警告）。
+
+### 又补：引擎真的能离线跑出字了
+
+`cargo test --offline --lib` 现在有一个自包含用例 `tests::embedded_models_run_offline`
+（白色图跑一次推理，确认模型能从内存加载、ORT 能出结果）。一次性验证时把
+`generated/chinese-ocr-test.png` 喂给同一个 `recognize_inner`，返回：
+
+```json
+{"text":"中文OCR测试：你好，世界！","x":47.0,"y":64.0,"width":529.0,"height":47.0},
+{"text":"项目 Alpha 2026 验收","x":44.0,"y":151.0,"width":413.0,"height":54.0}
+```
+
+即内嵌模型 + 手抄的检测阈值 + 字表内容这条链路在**完全离线**（`--offline`、无 `~/.oar` 依赖）的
+情况下是通的。仍然**没做的**：真实窗口里的整图 / 框选识别、release 体积实测、`nsh run` 端到端
+（仍卡在 `nsh-engine` 宿主编译，与本次改动无关）。
+
+顺带清掉了两处无用产物：`native/.nsh/rust/target-std/`（691 MB，用 rustup 的 cargo 试编宿主
+时的失败缓存）与 POSIX 路径误建的 `C:\c\Users\...`（706 MB）。

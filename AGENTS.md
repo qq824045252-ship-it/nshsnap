@@ -45,8 +45,37 @@ rustup run 1.97.1-x86_64-pc-windows-msvc cargo check --offline \
   （`/c/tmp/nsh-target`）会被当成相对路径，在盘符根下建出 `C:\c\Users\...` 这种垃圾目录，
   验证完记得删掉。
 
-## 3. 宿主 exe 用官方 cargo 直接建，别指望 `nsh run`
+## 3. `nsh` 的命令：PATH 首位必须是官方 cargo
 
-`nsh run --target windows`（以及 `nsh build`）在这台机器上会连续报 `E0463 can't find crate`，
-根因是 nsh CLI 调 fork 时的 `--target-dir` 处理。要宿主二进制就直接用官方 cargo 编
-`native/.nsh/rust/windows-host`，别在 `nsh run` 上耗时间。
+`nsh` 自己也是拿 `PATH` 上的 `cargo` 去编宿主的，所以默认会落到 fork 上，报一串
+`E0463 can't find crate`。把 rustup 工具链的 bin 目录放到 PATH 最前面，`nsh` 就正常了
+（本机实测）：
+
+```powershell
+$env:PATH = "$(Split-Path (rustup which cargo));$env:PATH"
+nsh test                        # 4 个用例全过
+nsh build -o .nsh\out           # 界面 bundle，增量约 1 秒
+nsh package --target windows -o .nsh\dist
+```
+
+`nsh run` 仍然不要用：它会先起 dev server、再编自己的宿主并失败退出，server 随之消失。
+跑窗口用 `native\run.cmd`，打交付包用 `native\build.cmd`（见第 4 条）。
+
+## 4. 出交付二进制一律走 `native\build.cmd`，地址固定
+
+```bat
+native\build.cmd              :: 关掉在跑的窗口 → nsh package → 覆盖 dist\nshsnap-win64 → 打 zip
+native\build.cmd -NoClose     :: 不关窗口（exe 被占用时复制会失败）
+```
+
+| 产物 | 地址 |
+| --- | --- |
+| 打包原始输出 | `native\.nsh\dist\nshsnap\`（`nshsnap.exe` + `nsh\`） |
+| 交付副本 | `dist\nshsnap-win64\`（同结构） |
+| 整包 | `dist\nshsnap-win64.zip`（`dist/` 在 `.gitignore` 里，不进仓库） |
+
+三条踩过的坑，别重犯：
+
+- `nsh package` 必须带 `-o .nsh\dist`；不带会写到 `native\.nsh\out`，和开发用的 bundle 混在一起。
+- exe 被在跑的窗口占用时**复制会失败**，所以脚本默认先关窗口；只更新 `nsh\` 里的 bundle 不算打完包。
+- 交付目录里的 `nsh\` 要先删再拷，否则改名/删掉的资源会留在里面。

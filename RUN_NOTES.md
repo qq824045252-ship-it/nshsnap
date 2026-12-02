@@ -87,3 +87,52 @@ taskkill /PID <PID> /T /F
 
 顺带清掉了两处无用产物：`native/.nsh/rust/target-std/`（691 MB，用 rustup 的 cargo 试编宿主
 时的失败缓存）与 POSIX 路径误建的 `C:\c\Users\...`（706 MB）。
+
+## 补充：2026-12-02 · 复制图像修好了，截图覆层换成跟随选区的工具条
+
+### 1. 「截图之后复制图像无效」的根因
+
+不是 Canvas / PNG 编码的问题，是剪贴板格式：nsh 0.7.2 的 `Clipboard.writeImage` 在 Windows 上
+只写一个注册格式 `PNG`（`nsh-platform-windows` 里 `Command::SetClipboardImage` →
+`set_clipboard_bytes(png_format(), …)`）。浏览器、截图工具、nsh 自己认这个格式，所以应用内回读
+一直“成功”；但微信 / QQ / Office / 画图只读 `CF_DIB` 系，粘出来就是空的。
+
+修法：`native/ext/nshsnap-native/src/clipboard_image.rs` 新增 `ClipboardImage` 模块，
+一次写入 `CF_DIBV5` + `CF_DIB` + 注册格式 `PNG`，TS 侧 `copyPngToClipboard` 先走它、
+失败再回退 `Clipboard.writeImage`。
+
+**踩到并修掉的第二个坑**：一开始也写了 `CF_BITMAP`（`CreateDIBSection` → `HBITMAP`）。
+实测发现进程退出后这个句柄就废了，可剪贴板仍然对外宣告该格式，于是
+`System.Windows.Forms.Clipboard.GetImage()`（以及所有先要 “Bitmap” 的 .NET 程序）返回 null；
+去掉 `CF_BITMAP` 后同一调用能解出正确像素——系统本来就会按需从 `CF_DIB` 生成位图。
+
+验证（三条独立证据）：
+
+| 做法 | 结果 |
+| --- | --- |
+| `cargo test --offline --lib -- --ignored` 的 `clipboard_image::tests::writes_the_formats_windows_apps_paste_from` | 通过：`CF_DIB` 头 40/4/3/32/BI_RGB、首像素 BGRA 正确，`CF_DIBV5` 头 124 且掩码正确，`PNG` 魔数正确 |
+| 独立 PowerShell 进程 `EnumClipboardFormats` | `CF_17`(DIBV5)、`CF_8`(DIB)、`PNG` |
+| 独立 PowerShell 进程 `System.Windows.Forms.Clipboard.GetImage()` | 解出图像、像素与源图一致；覆层里 `Enter` 复制 1488×1004 的真实窗口后同样解出 |
+
+### 2. 截图覆层的工具条
+
+原来的底部确认条（完成截图 / 截图并标注 / 重选 / 取消）换成贴着选区的工具条
+（`src/components/CaptureToolbar.tsx`，锚点计算在 `CaptureOverlay.tsx` 的 `placeToolbar`）：
+
+- **位置**：默认选区下方 10px、左边缘与选区对齐；下方放不下就翻到上方；上下都不够才钉在屏幕底边；
+  左右都夹在屏幕内。工具条尺寸由自己的 `onLayout` 量出来，所以带「文字内容」输入框、状态条、
+  或工具换行变高时锚点会跟着重算。
+- **内容**：第一行是完整标注菜单（箭头 / 矩形 / 椭圆 / 画笔 / 高亮 / 序号 / 文字、六色、线宽、
+  序号重置、撤销 / 重做 / 清空），第二行是 `框选 OCR` / `复制` / `保存` / `去标注` / `重选` / `取消`。
+- **标注**：直接在覆层里画，坐标是整屏截图像素；绘制时 `clip` 到选区，`复制`/`保存` 时按
+  `translate(-x,-y)` 合成，所以 1:1 分辨率、笔画宽度不变。撤销/重做/清空是覆层自己的栈。
+- **动作**：`复制` = 合成后进剪贴板 + 记入「截图」分组；`保存` = 同上并写
+  `~/Pictures/nshsnap/`；`框选 OCR` = 对选区跑内嵌 PP-OCRv6 并把文字写回剪贴板（状态显示在工具条上）；
+  `去标注` = 把选区与已画标注一起送进主窗口标注器（`finishCapture(rect, "annotate", annotations)`）。
+- 鼠标在选区内按下 = 画标注；在选区外按下 = 重新框选（只是点一下则保留原选区）。
+  单选一个窗口不再立刻截取，而是先选中它、让工具条出来，再决定复制/标注/保存。
+  快捷键：`Enter`/`Ctrl+C` 复制，`Ctrl+S` 保存，`Ctrl+Z`/`Ctrl+Y` 撤销重做，`Esc` 取消。
+
+验证：`nsh check` 通过、`nsh test` 5 个用例（4 过 1 跳过）、实机 2560×1440/150% 下拖框后工具条
+出现在选区下方且跟随、标注绘制与复制入库走通。**还没逐个点过**：翻到上方的分支、`框选 OCR`、
+`保存`（逻辑与复制/主窗口 OCR/保存 PNG 共用）。

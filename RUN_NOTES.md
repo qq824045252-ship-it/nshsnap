@@ -221,3 +221,118 @@ taskkill /PID <PID> /T /F
 zip 56.7 MB）。实机 2560×1440/150% 下用 `Alt+A` 拉起覆层、拖出选区后抓屏，裁出的工具条顺序为
 `… 撤销 重做 清空 ｜ 去标注 重选 框选 OCR 复制 保存 ｜ 取消`，OCR 的虚线 T、复制的双框、
 保存的下载箭头与取消的叉都在预期位置。
+
+## 补充：2026-12-03 · 双击打开图片 + 单张图片钉住
+
+### 1. 根因：双击打开从来没实现
+
+`nsh.json` 里没有 `fileTypes`，`App.tsx` 也没监听 `Application.on("openFiles")`。于是 Windows 上
+nshsnap 根本不在图片的「打开方式」里，也没有「默认应用」条目；双击图片只会进系统默认的 Photos。
+这是缺功能，不是配置问题。
+
+### 2. 现在怎么打开
+
+| 层 | 做什么 |
+| --- | --- |
+| `nsh.json` | `fileTypes` 声明 png / jpg / jpeg / webp / bmp / gif；打包版（release runner）每次启动注册 `HKCU\Software\Classes\<ProgID>`、各扩展名的 `OpenWithProgids` |
+| `ext/nshsnap-native/src/shell.rs` | 新增 `Shell`：`registerImageApp` / `imageDefaults` / `openDefaultApps` / `openWith`。补 `RegisteredApplications` + `Capabilities\FileAssociations`，让 nshsnap 出现在「设置 → 默认应用」；再注册右键菜单 `SystemFileAssociations\image\shell\nshsnap`「用 nshsnap 打开」 |
+| `App.tsx` | `openFiles` 与 `secondInstance` 都交给 `openImagePaths`；`onFocusChange` 时重读默认程序状态 |
+| `src/io.ts` | `Folder.read` 按绝对路径读图（原生侧，不受 `fs.read` 能力范围限制）、`Image.getSize` 取尺寸、按路径去重、切到「图片」分页并把窗口带到前台；`openingPaths` 防止 openFiles / secondInstance 同时报告同一次双击时读两遍 |
+
+`Shell` 不额外把 `nshsnap.image` 塞进 `OpenWithProgids`：runner 已经按 `fileTypes` 注册了
+`dev.nshsnap.desktop.1`，多写一个值会让「打开方式」里出现两个 nshsnap。注册时按 open 命令是否指向
+本 exe 找出 runner 的 ProgID，`Capabilities\FileAssociations` 直接映射到它；旧版模块留下的
+`nshsnap.image` 值会被删掉。开发宿主（`target\debug\nsh-app-…-windows-host.exe`）不注册任何东西，
+免得关联指向会被覆盖的调试 exe。
+
+**默认程序只能由用户确认**：Windows 10/11 的 `FileExts\.png\UserChoice` 带哈希，程序静默改默认不被允许。
+顶栏因此有「设为默认看图」：当前有本地图片时打开系统的「打开方式」（勾选「始终使用」即可），
+否则打开 `ms-settings:defaultapps?registeredAppUser=nshsnap`；已经是默认时显示「默认看图」。
+
+### 3. 单张图片钉住
+
+- `GalleryItem` / `ImportedImage` 增加 `filePath`、`pinned`；「打开图片」从 `Picker.pickFiles`
+  （只有字节、没有路径）换成原生 `Folder.pickFiles`（返回路径）。
+- **只有散图有钉住**：单独打开的图片和「截图」栏里的截图。文件夹里的图片跟随文件夹，
+  没有自己的钉住状态（文件夹钉住就是整组保留）。图库去掉「全部」，只剩 图片 / 文件夹 / 截图 三栏，
+  默认「图片」。
+- 图标是 13px 的小图钉（Windows 的 `Segoe MDL2 Assets` `E840` 字形，非 Windows 用 📌），
+  未钉灰、已钉蓝，悬停提示「钉住 / 取消钉住」；先试过地图定位针，确认不是「钉住」的意思后换掉。
+- 本地散图的路径写进 `Storage` 的 `nshsnap.pinnedImages.v2`；截图钉住时先把 PNG 复制到
+  `process.dataDir/pinned/`，记录带 `capture: true` 和原名称。取消钉住或删除截图时删掉副本；
+  v1 的纯路径列表仍能读。
+- 启动时 `restorePinned()` 先恢复文件夹、再恢复散图：本地图进「图片」，截图进「截图」，
+  已在钉住文件夹里的路径不会重复读。
+
+### 验证
+
+| 做法 | 结果 |
+| --- | --- |
+| `nsh check` / `nsh test` | 通过；新增钉住路径、截图记录、截图复制/取消删除三个用例，19 个用例 18 过 1 跳过（剪贴板那条 `#[ignore]`） |
+| `nsh package --target windows` | 打包成功，`app.json` 带 `fileTypes` |
+| 注册表（打包版启动后） | `.png\OpenWithProgids` 只有 `dev.nshsnap.desktop.1`；它的 `shell\open\command` 指向交付 exe；`RegisteredApplications\nshsnap` = `Software\nshsnap\Capabilities`；`FileAssociations` 六个扩展名都映射到该 ProgID；右键菜单 `…\image\shell\nshsnap\command` 存在 |
+| 第二次启动带图片路径 | 只在跑一个进程；窗口切到 `pavilion_dusk.jpg · 1376×768`，状态「已打开 1 张图片」，图库出现该图（`generated/v8-open-file-final.png`） |
+| 重复打开同一路径 | 图库仍是 4 张，不新增副本，只选中原来那张（`generated/v8-open-existing.png`） |
+| 钉住恢复 | 预置 `nshsnap.pinnedImages.v1` 后重启，图片出现在图库顶部并显示已钉（`generated/v8-restored-pin.png`）；散图钉住现在写 v2 |
+| `native\build.cmd -NoClose` | 交付包 `dist\nshsnap-win64\nshsnap.exe`（112.1 MB）+ zip 56.8 MB；再启动一次把注册表指向交付路径 |
+
+**没验证到**：真实双击（当前默认程序仍是 Photos，需要用户点一次「设为默认看图」确认）；
+「打开方式」/「默认应用」页面的实际排版（跑验证时桌面没有前台会话，合成点击进不去，
+只核对了注册表和系统入口的调用路径）。另外 `openWith` 用 `rundll32 shell32.dll,OpenAs_RunDLL`，
+在本机单独跑能拉起「选取应用」，但没在真实前台点过「始终使用」。
+
+## 补充：2026-12-03 · 截图工具条加「长截图」（滚动截图）
+
+原来的截图只有一屏：`Screen.capture` 只抓一次桌面，选区和窗口再长也接不出来。这次在截图覆层的
+动作行加了 `长截图`，位置在 `框选 OCR` 与 `复制` 之间（图标是两个叠起的画面 + 向下箭头）。
+
+### 怎么跑
+
+1. 选中区域后点 `长截图`。
+2. 覆层先 **hide**——`Screen.capture` 走 xcap 的 GDI/BitBlt，抓的就是屏幕上那层覆层，不藏起来接到的
+   全是覆层自己——然后自动一格格往下滚。
+3. 滚到底（连续两帧不动）、连续三帧对不上、高度到 16000px，或按 `Esc` / 全局热键 `Alt+A` 收尾。
+4. 结束时写 `~/Pictures/nshsnap/longshot_nshsnap_<时间>.png`、留在「截图」分组、按适应窗口打开并提示
+   帧数与尺寸；运行中托盘提示显示「已 N 帧 · Mpx」。
+
+### 两层实现
+
+- `ext/nshsnap-native/src/scroll_shot.rs`（新 `ScrollShot` 模块）
+  - `begin(x,y,w,h)`：截第一帧、建会话（选区以截屏图像像素计）。
+  - `scroll()`：`SendInput` 发一次 `MOUSEEVENTF_WHEEL`（`120 × 格数`），落点是选区中心；指针不在选区里
+    就先 `SetCursorPos` 过去，`finish`/`abort` 再挪回原处。
+  - `stable()`：截一帧和上一次探测比较、逐像素一致算「停住」，只回答不动手拼。
+  - `step()`：截一帧、对齐、把新出现的那段接到长图底部，并按实测位移调整下一次的滚轮格数。
+  - `finish()`：PNG 用 `CompressionType::Fast` + `FilterType::Up` 编码（长图几十兆像素，慢编码会卡住界面）。
+- `src/scrollshot.ts`：`scroll → 每 120ms stable() 一次、连续两次 still 才取帧 → step`，最多 60 帧。
+  取帧前等「画面停住」是关键：浏览器是带缓动的平滑滚动，固定等 380ms 时帧会截在动画中间。
+
+### 拼接算法
+
+- 每行横向采 64 点算 FNV 行签名；变化少于 4 次的平坦行不投票（白底不会把位移「投」到任意位置）。
+- 在内容带 `[top, H-bottom)` 里穷举位移，取「匹配行数 / 有信息行数」最高者：至少 24 行证据、
+  比例 ≥ 0.55、重叠 ≥ 内容的 30%；近似并列（差 ≤ 0.02）时取最接近上一次位移的那个。
+- 顶部/底部一直不动的横条（聊天输入框、页脚工具条）在第一对**真的动过**的帧上判定一次；底部横条只在
+  还没接过任何帧时从首帧里裁掉，之后不再重复贴。所以聊天类窗口不会每帧多一条输入框。
+
+### 踩过的坑
+
+- 第一版固定等 380ms + 位移太小就加倍滚轮格数：Chrome 的滚动惯性会在连续滚轮下叠加速度，一帧滚出
+  1500px 以上，相邻帧完全没有重叠，`step` 全返回 `nomatch`，只接到两段 126px 的错位。改成「等画面停住
+  再取帧 + 格数每次只加减 1（上限 6）」后每帧稳定 shift=300。
+- 测试时 DSH 的聊天窗口盖住了选区，滚轮滚的是它、画面一直在变（`stable` 永远 false），接到的是那个窗口。
+  这是测试环境问题，不是应用问题；选区换到左侧空白处后一次通过。
+
+### 验证
+
+| 做法 | 结果 |
+| --- | --- |
+| `cargo test --offline --lib` | 10 个用例 9 过、1 ignored（剪贴板那条本来就要 `--ignored`）；新增 8 条：重叠拼接、静态页脚只留一次、静态页眉不参与匹配、同帧不加、纯色帧不对齐、跳跃过大拒绝、高度上限、平坦行不投票 |
+| `nsh check` / `nsh test` | 通过；`nsh test` 14 个用例 13 过 1 skipped（含同轮另一批改动的用例） |
+| 实机 2560×1440/150%：Edge 打开 120 行测试页（每行 64px，共 7680px），`Alt+A` → 拖 660×770 选区 → 点 `长截图` | 25 帧；除最后一段 192px 外每次 shift=300；成品 **660×7262**、2.39 MB、约 17 秒；上/中/下三处裁图分别是 LINE 0006–0009 / 0059–0062 / 0113–0116，行号连续、行距均匀，没有重复或缺口 |
+| 同一次跑到第 7 帧按 `Esc` | 立刻收尾，成品 660×2570，提示「已拼接 7 帧 · 660×2570」；`Esc` 的全局登记在 `finally` 里注销 |
+| `native\build.cmd` 打交付包（112.1 MB exe、56.8 MB zip），再用 `dist\nshsnap-win64\nshsnap.exe` 实机跑同一段 | 成品又是 **660×7262**，上/中/下三处分别是 LINE 0006–0008 / 0062–0064 / 0114–0116；`ScrollShot` 字符串在 exe 与 `nsh\bundle.nshc` 里都能找到 |
+
+限制：只能滚**鼠标所在窗口**里的内容（`WM_MOUSEWHEEL` 按指针位置路由），所以选区要框住真正会滚的那块；
+不滚的内容（固定页眉、侧栏里的列表）会被当成静态横条只留一次；相邻两帧至少 30% 纵向重叠，
+一次滚过半屏就会 `nomatch` 收场。
